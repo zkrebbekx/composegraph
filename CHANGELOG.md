@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/zkrebbekx/composegraph/compare/v0.2.0...v0.2.1) (2026-12-21)
+
+
+### Features
+
+* add ErrUnrecognizedInput, lint every module strictly ([#23](https://github.com/zkrebbekx/composegraph/issues/23)) ([dfd6985](https://github.com/zkrebbekx/composegraph/commit/dfd69855811650ab36de749db6a8098969edea2a))
+
 ## [0.2.0](https://github.com/zkrebbekx/composegraph/compare/v0.1.4...v0.2.0) (2026-12-21)
 
 

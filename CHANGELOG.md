@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.0](https://github.com/zkrebbekx/composegraph/compare/v0.1.4...v0.2.0) (2026-12-21)
+
+
+### Bug Fixes
+
+* **playground:** tidy the module so the wasm build runs again ([#16](https://github.com/zkrebbekx/composegraph/issues/16)) ([a05e64b](https://github.com/zkrebbekx/composegraph/commit/a05e64b1a4b5aebb1a8a33b187479ca2f05dee18))
+* render ingress regex paths; take go-mermaid v0.2.2 ([#22](https://github.com/zkrebbekx/composegraph/issues/22)) ([1babe66](https://github.com/zkrebbekx/composegraph/commit/1babe66b30b3f2bc0bffd1a9cf8edb26e2b68e4e))
+
 ## [0.1.4](https://github.com/zkrebbekx/composegraph/compare/v0.1.3...v0.1.4) (2026-09-10)
 
 

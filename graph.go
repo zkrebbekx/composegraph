@@ -1,6 +1,18 @@
 package composegraph
 
-import "sort"
+import (
+	"maps"
+	"slices"
+	"strings"
+)
+
+// Node shapes, as Node.Shape names them.
+const (
+	shapeStadium  = "stadium"
+	shapeRounded  = "rounded"
+	shapeHexagon  = "hexagon"
+	shapeCylinder = "cylinder"
+)
 
 // Node is one resource in the dependency graph.
 type Node struct {
@@ -31,11 +43,7 @@ type Graph struct {
 
 // buildComposeGraph converts a parsed compose file into a [Graph].
 func buildComposeGraph(cf *composeFile) *Graph {
-	names := make([]string, 0, len(cf.Services))
-	for name := range cf.Services {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(cf.Services))
 
 	anyExplicitNetworks := false
 	for _, name := range names {
@@ -50,7 +58,7 @@ func buildComposeGraph(cf *composeFile) *Graph {
 		svc := cf.Services[name]
 		node := Node{Key: name, Name: name}
 		if svc.HealthCheck != nil {
-			node.Shape = "stadium"
+			node.Shape = shapeStadium
 		}
 		if anyExplicitNetworks {
 			node.Group = firstNetwork(svc.Networks)
@@ -65,9 +73,7 @@ func buildComposeGraph(cf *composeFile) *Graph {
 			})
 		}
 
-		volTargets := append([]string(nil), svc.VolumesFrom...)
-		sort.Strings(volTargets)
-		for _, target := range volTargets {
+		for _, target := range slices.Sorted(slices.Values(svc.VolumesFrom)) {
 			g.Edges = append(g.Edges, Edge{From: name, To: target, Label: "volumes"})
 		}
 	}
@@ -78,9 +84,7 @@ func firstNetwork(networks []string) string {
 	if len(networks) == 0 {
 		return "default"
 	}
-	sorted := append([]string(nil), networks...)
-	sort.Strings(sorted)
-	return sorted[0]
+	return slices.Min(networks)
 }
 
 // conditionLabel maps a depends_on condition to an edge label. The default
@@ -91,19 +95,13 @@ func conditionLabel(condition string) string {
 	case "", "service_started":
 		return ""
 	default:
-		const prefix = "service_"
-		if len(condition) > len(prefix) && condition[:len(prefix)] == prefix {
-			return condition[len(prefix):]
+		if rest, ok := strings.CutPrefix(condition, "service_"); ok && rest != "" {
+			return rest
 		}
 		return condition
 	}
 }
 
 func sortedKeys(m dependsOn) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
+	return slices.Sorted(maps.Keys(m))
 }

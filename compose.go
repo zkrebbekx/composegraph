@@ -1,6 +1,10 @@
 package composegraph
 
-import "gopkg.in/yaml.v3"
+import (
+	"maps"
+
+	"gopkg.in/yaml.v3"
+)
 
 // composeFile is the subset of the docker-compose schema this package reads.
 // Fields not used for graphing (build args, env, ports, command, ...) are
@@ -10,11 +14,15 @@ type composeFile struct {
 }
 
 type composeService struct {
-	DependsOn   dependsOn `yaml:"depends_on"`
-	Networks    stringSet `yaml:"networks"`
-	VolumesFrom []string  `yaml:"volumes_from"`
-	HealthCheck *struct{} `yaml:"healthcheck"`
+	DependsOn   dependsOn    `yaml:"depends_on"`
+	Networks    stringSet    `yaml:"networks"`
+	VolumesFrom []string     `yaml:"volumes_from"`
+	HealthCheck *healthCheck `yaml:"healthcheck"`
 }
+
+// healthCheck marks a service that declares a healthcheck; its settings are
+// not read.
+type healthCheck struct{}
 
 // dependsOn accepts both compose forms:
 //
@@ -45,6 +53,8 @@ func (d *dependsOn) UnmarshalYAML(value *yaml.Node) error {
 		}
 		*d = m
 		return nil
+	case yaml.DocumentNode, yaml.ScalarNode, yaml.AliasNode:
+		fallthrough
 	default:
 		*d = nil
 		return nil
@@ -73,6 +83,8 @@ func (s *stringSet) UnmarshalYAML(value *yaml.Node) error {
 		}
 		*s = names
 		return nil
+	case yaml.DocumentNode, yaml.ScalarNode, yaml.AliasNode:
+		fallthrough
 	default:
 		*s = nil
 		return nil
@@ -119,9 +131,7 @@ func mergeComposeService(base, override composeService) composeService {
 		if merged.DependsOn == nil {
 			merged.DependsOn = dependsOn{}
 		}
-		for k, v := range override.DependsOn {
-			merged.DependsOn[k] = v
-		}
+		maps.Copy(merged.DependsOn, override.DependsOn)
 	}
 	merged.Networks = unionStrings(merged.Networks, override.Networks)
 	merged.VolumesFrom = unionStrings(merged.VolumesFrom, override.VolumesFrom)

@@ -2,14 +2,14 @@ package composegraph
 
 import (
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 )
 
-// toMermaid renders g as Mermaid flowchart source. Nodes sharing a Group
+// mermaidSource renders g as Mermaid flowchart source. Nodes sharing a Group
 // are clustered into a subgraph; ungrouped nodes are emitted at the top
 // level alongside those blocks.
-func toMermaid(g *Graph) string {
+func mermaidSource(g *Graph) string {
 	var b strings.Builder
 	b.WriteString("graph LR\n")
 
@@ -52,13 +52,13 @@ func toMermaid(g *Graph) string {
 func writeNode(b *strings.Builder, indent, id string, n Node) {
 	name := mermaidSafe(n.Name)
 	switch n.Shape {
-	case "stadium":
+	case shapeStadium:
 		fmt.Fprintf(b, "%s%s([%s])\n", indent, id, name)
-	case "rounded":
+	case shapeRounded:
 		fmt.Fprintf(b, "%s%s(%s)\n", indent, id, name)
-	case "hexagon":
+	case shapeHexagon:
 		fmt.Fprintf(b, "%s%s{{%s}}\n", indent, id, name)
-	case "cylinder":
+	case shapeCylinder:
 		fmt.Fprintf(b, "%s%s[(%s)]\n", indent, id, name)
 	default:
 		fmt.Fprintf(b, "%s%s[%s]\n", indent, id, name)
@@ -74,7 +74,7 @@ func sortedGroups(nodes []Node) []string {
 			groups = append(groups, n.Group)
 		}
 	}
-	sort.Strings(groups)
+	slices.Sort(groups)
 	return groups
 }
 

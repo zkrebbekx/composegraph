@@ -21,6 +21,7 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -28,171 +29,193 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/zkrebbekx/composegraph"
 	mermaid "github.com/zkrebbekx/go-mermaid"
 	"github.com/zkrebbekx/go-mermaid/raster"
+
+	"github.com/zkrebbekx/composegraph"
 )
 
 // version is set at build time via -ldflags "-X main.version=...".
 var version = "dev"
 
+// Output formats.
+const (
+	formatSVG = "svg"
+	formatMMD = "mmd"
+	formatPNG = "png"
+)
+
+var (
+	errMergeNeedsTwo = errors.New("-merge requires at least 2 input files")
+	errOutWithBatch  = errors.New("-o cannot be used with multiple input files")
+	errBadFormat     = errors.New("unknown -format (want svg, mmd, or png)")
+)
+
 func main() {
-	if err := run(); err != nil {
+	if err := run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, "composegraph:", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
-	format := flag.String("format", "svg", "output format: svg, mmd, png")
-	out := flag.String("o", "", "output file (single-input/-merge mode only; default stdout)")
-	theme := flag.String("theme", "default", "color theme: default, dark, neutral, forest, base")
-	scale := flag.Float64("scale", 1, "PNG scale factor")
-	merge := flag.Bool("merge", false, "merge multiple compose files (docker-compose.yml + docker-compose.override.yml) into one graph, instead of batch mode")
-	showVersion := flag.Bool("version", false, "print version and exit")
-	flag.Usage = usage
-	flag.Parse()
+// options holds the parsed render flags.
+type options struct {
+	format string
+	scale  float64
+	opts   []mermaid.Option
+}
+
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("composegraph", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	format := fs.String("format", formatSVG, "output format: svg, mmd, png")
+	out := fs.String("o", "", "output file (single-input/-merge mode only; default stdout)")
+	theme := fs.String("theme", "default", "color theme: default, dark, neutral, forest, base")
+	scale := fs.Float64("scale", 1, "PNG scale factor")
+	merge := fs.Bool("merge", false, "merge multiple compose files (docker-compose.yml + docker-compose.override.yml) into one graph, instead of batch mode")
+	showVersion := fs.Bool("version", false, "print version and exit")
+	fs.Usage = func() { usage(fs) }
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 
 	if *showVersion {
-		fmt.Println("composegraph", version)
-		return nil
+		_, err := fmt.Fprintln(stdout, "composegraph", version)
+		return err
 	}
 
-	opts := []mermaid.Option{mermaid.WithTheme(mermaid.Theme(*theme))}
+	o := options{format: *format, scale: *scale, opts: []mermaid.Option{mermaid.WithTheme(mermaid.Theme(*theme))}}
 
-	args := flag.Args()
+	files := fs.Args()
 	if *merge {
-		if len(args) < 2 {
-			return fmt.Errorf("-merge requires at least 2 input files")
+		if len(files) < 2 {
+			return errMergeNeedsTwo
 		}
-		return renderMerged(args, *format, *out, opts, *scale)
+		return renderMerged(files, o, *out, stdout)
 	}
-	if len(args) > 1 {
+	if len(files) > 1 {
 		if *out != "" {
-			return fmt.Errorf("-o cannot be used with multiple input files")
+			return errOutWithBatch
 		}
-		return renderBatch(args, *format, opts, *scale)
+		return renderBatch(files, o, stderr)
 	}
 
-	src, err := readInput(firstArg(args))
+	src, err := readInput(firstArg(files), stdin)
 	if err != nil {
 		return err
 	}
-	data, err := renderBytes(src, *format, opts, *scale)
+	mmd, err := composegraph.ToMermaid(src)
 	if err != nil {
 		return err
 	}
-	return writeOutput(*out, data)
+	data, err := o.output(mmd)
+	if err != nil {
+		return err
+	}
+	return writeOutput(*out, data, stdout)
 }
 
-func writeOutput(out string, data []byte) error {
+// output turns Mermaid source into the requested format.
+func (o options) output(mmd string) ([]byte, error) {
+	switch o.format {
+	case formatMMD:
+		return []byte(mmd), nil
+	case formatPNG:
+		return raster.PNG(mmd, o.scale, o.opts...)
+	case formatSVG:
+		return mermaid.Render(mmd, o.opts...)
+	default:
+		return nil, fmt.Errorf("%w: %q", errBadFormat, o.format)
+	}
+}
+
+func writeOutput(out string, data []byte, stdout io.Writer) error {
 	if out == "" || out == "-" {
-		_, err := os.Stdout.Write(data)
+		_, err := stdout.Write(data)
 		return err
 	}
-	return os.WriteFile(out, data, 0o644)
+	return writeFile(out, data)
 }
 
-func renderMerged(files []string, format, out string, opts []mermaid.Option, scale float64) error {
+func renderMerged(files []string, o options, out string, stdout io.Writer) error {
 	srcs := make([][]byte, len(files))
 	for i, f := range files {
-		src, err := os.ReadFile(f)
+		src, err := os.ReadFile(filepath.Clean(f))
 		if err != nil {
 			return err
 		}
 		srcs[i] = src
 	}
-	var data []byte
-	switch format {
-	case "mmd":
-		mmd, err := composegraph.ToMermaidMerged(srcs)
-		if err != nil {
-			return err
-		}
-		data = []byte(mmd)
-	case "png":
-		mmd, err := composegraph.ToMermaidMerged(srcs)
-		if err != nil {
-			return err
-		}
-		data, err = raster.PNG(mmd, scale, opts...)
-		if err != nil {
-			return err
-		}
-	case "svg":
-		var err error
-		data, err = composegraph.RenderMerged(srcs, opts...)
-		if err != nil {
-			return err
-		}
-	default:
-		return fmt.Errorf("unknown -format %q (want svg, mmd, or png)", format)
+	mmd, err := composegraph.ToMermaidMerged(srcs)
+	if err != nil {
+		return err
 	}
-	return writeOutput(out, data)
-}
-
-// renderBytes produces output in the requested format for one compose file.
-func renderBytes(src []byte, format string, opts []mermaid.Option, scale float64) ([]byte, error) {
-	switch format {
-	case "mmd":
-		mmd, err := composegraph.ToMermaid(src)
-		return []byte(mmd), err
-	case "png":
-		mmd, err := composegraph.ToMermaid(src)
-		if err != nil {
-			return nil, err
-		}
-		return raster.PNG(mmd, scale, opts...)
-	case "svg":
-		return composegraph.Render(src, opts...)
-	default:
-		return nil, fmt.Errorf("unknown -format %q (want svg, mmd, or png)", format)
+	data, err := o.output(mmd)
+	if err != nil {
+		return err
 	}
+	return writeOutput(out, data, stdout)
 }
 
 // renderBatch renders each input file to a sibling output file, with the
-// extension matching format.
-func renderBatch(files []string, format string, opts []mermaid.Option, scale float64) error {
-	ext, err := extFor(format)
+// extension matching the format.
+func renderBatch(files []string, o options, stderr io.Writer) error {
+	ext, err := extFor(o.format)
 	if err != nil {
 		return err
 	}
 	for _, f := range files {
-		src, err := os.ReadFile(f)
+		src, err := os.ReadFile(filepath.Clean(f))
 		if err != nil {
 			return err
 		}
-		data, err := renderBytes(src, format, opts, scale)
+		mmd, err := composegraph.ToMermaid(src)
+		if err != nil {
+			return fmt.Errorf("%s: %w", f, err)
+		}
+		data, err := o.output(mmd)
 		if err != nil {
 			return fmt.Errorf("%s: %w", f, err)
 		}
 		dst := strings.TrimSuffix(f, filepath.Ext(f)) + ext
-		if err := os.WriteFile(dst, data, 0o644); err != nil {
+		if err := writeFile(dst, data); err != nil {
 			return err
 		}
-		fmt.Fprintln(os.Stderr, "wrote", dst)
+		if _, err := fmt.Fprintln(stderr, "wrote", dst); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
 func extFor(format string) (string, error) {
 	switch format {
-	case "svg":
-		return ".svg", nil
-	case "mmd":
-		return ".mmd", nil
-	case "png":
-		return ".png", nil
+	case formatSVG, formatMMD, formatPNG:
+		return "." + format, nil
 	default:
-		return "", fmt.Errorf("unknown -format %q (want svg, mmd, or png)", format)
+		return "", fmt.Errorf("%w: %q", errBadFormat, format)
 	}
 }
 
-func readInput(path string) ([]byte, error) {
+func readInput(path string, stdin io.Reader) ([]byte, error) {
 	if path == "" || path == "-" {
-		return io.ReadAll(os.Stdin)
+		return io.ReadAll(stdin)
 	}
-	return os.ReadFile(path)
+	return os.ReadFile(filepath.Clean(path))
+}
+
+// writeFile writes data to path with os.Create, so the file mode follows the
+// umask like any other file the user creates.
+func writeFile(path string, data []byte) error {
+	f, err := os.Create(filepath.Clean(path))
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 func firstArg(args []string) string {
@@ -202,13 +225,13 @@ func firstArg(args []string) string {
 	return args[0]
 }
 
-func usage() {
-	fmt.Fprintf(os.Stderr, `composegraph %s - render a docker-compose dependency graph (pure Go)
+func usage(fs *flag.FlagSet) {
+	_, _ = fmt.Fprintf(fs.Output(), `composegraph %s - render a docker-compose dependency graph (pure Go)
 
 Usage:
   composegraph [flags] [input ...]
 
 Flags:
 `, version)
-	flag.PrintDefaults()
+	fs.PrintDefaults()
 }

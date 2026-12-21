@@ -5,9 +5,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/zkrebbekx/composegraph"
-
 	. "github.com/smartystreets/goconvey/convey"
+
+	"github.com/zkrebbekx/composegraph"
 )
 
 func TestToMermaidBasics(t *testing.T) {
@@ -284,20 +284,24 @@ services:
 // Real-world fixtures, copied into testdata/ from the user's own repos —
 // the diagram doesn't need to be pixel-perfect, but composegraph must not
 // choke on what people actually write.
-var realFixtures = []struct {
+func realFixtures() []struct {
 	file     string
 	services []string
-}{
-	{"godump.yml", []string{"clickhouse", "fake-gcs-server", "godump"}},
-	{"go-coffeeshop.yml", []string{"postgres", "rabbitmq", "proxy", "product", "counter", "barista", "kitchen", "web"}},
-	{"monolith-microservice-shop.yml", nil},
-	{"cosmo.yml", nil},
-	{"opentelemetry-demo.yml", nil},
+} {
+	return []struct {
+		file     string
+		services []string
+	}{
+		{"godump.yml", []string{"clickhouse", "fake-gcs-server", "godump"}},
+		{"go-coffeeshop.yml", []string{"postgres", "rabbitmq", "proxy", "product", "counter", "barista", "kitchen", "web"}},
+		{"monolith-microservice-shop.yml", nil},
+		{"cosmo.yml", nil},
+		{"opentelemetry-demo.yml", nil},
+	}
 }
 
 func TestRealFixtures(t *testing.T) {
-	for _, fx := range realFixtures {
-		fx := fx
+	for _, fx := range realFixtures() {
 		Convey("Given the real-world compose file "+fx.file, t, func() {
 			src, err := os.ReadFile(filepath.Join("testdata", fx.file))
 			So(err, ShouldBeNil)

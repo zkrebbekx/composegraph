@@ -142,13 +142,11 @@ func getStringMapPath(m map[string]any, path ...string) map[string]string {
 	return toStringMap(v)
 }
 
-func getSlicePath(m map[string]any, path ...string) ([]any, bool) {
-	v, ok := getPath(m, path...)
-	if !ok {
-		return nil, false
-	}
-	s, ok := v.([]any)
-	return s, ok
+// getSlicePath reads a list at path, returning nil if the path is absent or
+// not a list.
+func getSlicePath(m map[string]any, path ...string) []any {
+	v, _ := getPath(m, path...)
+	return toSlice(v)
 }
 
 // asMaps filters a []any down to its map[string]any elements.

@@ -8,9 +8,8 @@ package main
 
 import (
 	"encoding/base64"
-	"time"
-
 	"syscall/js"
+	"time"
 
 	"github.com/zkrebbekx/composegraph"
 )
@@ -26,24 +25,30 @@ func main() {
 	select {} // keep the Go runtime alive
 }
 
-// render(src) -> { ok, error?, format, nodeCount, edgeCount, svgDataURL, mermaid, nodes, edges }
+// failure is the result the page shows for an error.
+func failure(msg string) map[string]any {
+	return map[string]any{"ok": false, "error": msg}
+}
+
+// render(src) returns { ok, error?, format, nodeCount, edgeCount, svgDataURL,
+// mermaid, nodes, edges }.
 func render(_ js.Value, args []js.Value) any {
 	if len(args) == 0 {
-		return map[string]any{"ok": false, "error": "no input"}
+		return failure("no input")
 	}
 	src := []byte(args[0].String())
 
 	g, format, err := composegraph.ParseGraph(src)
 	if err != nil {
-		return map[string]any{"ok": false, "error": err.Error()}
+		return failure(err.Error())
 	}
 	mmd, err := composegraph.ToMermaid(src)
 	if err != nil {
-		return map[string]any{"ok": false, "error": err.Error()}
+		return failure(err.Error())
 	}
 	svg, err := composegraph.Render(src)
 	if err != nil {
-		return map[string]any{"ok": false, "error": err.Error()}
+		return failure(err.Error())
 	}
 
 	nodes := make([]any, len(g.Nodes))
@@ -67,7 +72,7 @@ func render(_ js.Value, args []js.Value) any {
 	}
 }
 
-// bench(src, iters) -> nanoseconds per Render (0 on error).
+// bench(src, iters) returns the nanoseconds per Render (0 on error).
 func bench(_ js.Value, args []js.Value) any {
 	src := []byte(args[0].String())
 	iters := 200

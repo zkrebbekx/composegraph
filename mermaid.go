@@ -21,7 +21,7 @@ func toMermaid(g *Graph) string {
 		}
 	}
 	for _, group := range sortedGroups(g.Nodes) {
-		fmt.Fprintf(&b, "  subgraph net_%s [%s]\n", sanitizeID(group), group)
+		fmt.Fprintf(&b, "  subgraph net_%s [%s]\n", sanitizeID(group), mermaidSafe(group))
 		for _, n := range g.Nodes {
 			if n.Group == group {
 				writeNode(&b, "    ", ids[n.Key], n)
@@ -40,7 +40,7 @@ func toMermaid(g *Graph) string {
 			to = sanitizeID(e.To)
 		}
 		if e.Label != "" {
-			fmt.Fprintf(&b, "  %s -->|%s| %s\n", from, e.Label, to)
+			fmt.Fprintf(&b, "  %s -->|%s| %s\n", from, mermaidSafe(e.Label), to)
 		} else {
 			fmt.Fprintf(&b, "  %s --> %s\n", from, to)
 		}
@@ -50,17 +50,18 @@ func toMermaid(g *Graph) string {
 }
 
 func writeNode(b *strings.Builder, indent, id string, n Node) {
+	name := mermaidSafe(n.Name)
 	switch n.Shape {
 	case "stadium":
-		fmt.Fprintf(b, "%s%s([%s])\n", indent, id, n.Name)
+		fmt.Fprintf(b, "%s%s([%s])\n", indent, id, name)
 	case "rounded":
-		fmt.Fprintf(b, "%s%s(%s)\n", indent, id, n.Name)
+		fmt.Fprintf(b, "%s%s(%s)\n", indent, id, name)
 	case "hexagon":
-		fmt.Fprintf(b, "%s%s{{%s}}\n", indent, id, n.Name)
+		fmt.Fprintf(b, "%s%s{{%s}}\n", indent, id, name)
 	case "cylinder":
-		fmt.Fprintf(b, "%s%s[(%s)]\n", indent, id, n.Name)
+		fmt.Fprintf(b, "%s%s[(%s)]\n", indent, id, name)
 	default:
-		fmt.Fprintf(b, "%s%s[%s]\n", indent, id, n.Name)
+		fmt.Fprintf(b, "%s%s[%s]\n", indent, id, name)
 	}
 }
 
@@ -107,4 +108,21 @@ func sanitizeID(name string) string {
 		id = "n_" + id
 	}
 	return id
+}
+
+// mermaidSafe writes the characters that end a Mermaid shape or label early,
+// such as the | in an ingress path like /api(/|$)(.*), as Mermaid entity
+// codes. go-mermaid draws each code as its character. '#' and ';' are encoded
+// too, so text that looks like an entity code stays as written.
+func mermaidSafe(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		switch r {
+		case '[', ']', '(', ')', '{', '}', '|', '"', '`', '#', ';':
+			fmt.Fprintf(&b, "#%d;", r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }

@@ -262,3 +262,42 @@ func TestK8sRealFixture(t *testing.T) {
 		})
 	})
 }
+
+func TestIngressRegexPathLabel(t *testing.T) {
+	Convey("Given an ingress whose path is a regex with | and parentheses", t, func() {
+		src := []byte(`apiVersion: v1
+kind: Service
+metadata: {name: api, namespace: shop}
+spec: {selector: {app: api}, ports: [{port: 80}]}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: web, namespace: shop}
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /api(/|$)(.*)
+            pathType: ImplementationSpecific
+            backend: {service: {name: api, port: {number: 80}}}
+`)
+
+		Convey("When it is converted to Mermaid", func() {
+			mmd, err := composegraph.ToMermaid(src)
+
+			Convey("Then the path is written with entity codes, so the | does not end the label", func() {
+				So(err, ShouldBeNil)
+				So(mmd, ShouldContainSubstring, "|/api#40;/#124;$#41;#40;.*#41;|")
+			})
+		})
+
+		Convey("When it is rendered", func() {
+			svg, err := composegraph.Render(src)
+
+			Convey("Then the label shows the path as written", func() {
+				So(err, ShouldBeNil)
+				So(string(svg), ShouldContainSubstring, ">/api(/|$)(.*)<")
+			})
+		})
+	})
+}

@@ -29,7 +29,7 @@ func ToMermaid(src []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return toMermaid(g), nil
+	return mermaidSource(g), nil
 }
 
 // ParseGraph parses a docker-compose or Kubernetes manifest YAML document
@@ -82,7 +82,7 @@ func ToMermaidMerged(srcs [][]byte) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("composegraph: %w", err)
 	}
-	return toMermaid(buildComposeGraph(cf)), nil
+	return mermaidSource(buildComposeGraph(cf)), nil
 }
 
 // RenderMerged is like [ToMermaidMerged] but renders straight to SVG.

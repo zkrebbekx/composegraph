@@ -1,4 +1,4 @@
-.PHONY: build test cover lint fmt tidy clean help
+.PHONY: build test cover lint check fmt tidy clean help
 
 build: ## Build the CLI
 	go build -o bin/composegraph ./cmd/composegraph
@@ -11,8 +11,20 @@ cover: ## Run tests and open an HTML coverage report
 	go tool cover -html=coverage.out -o coverage.html
 	@echo "wrote coverage.html"
 
-lint: ## Run golangci-lint (must be installed)
+lint: ## Run golangci-lint and the ast-grep rules (both must be installed)
 	golangci-lint run
+	(cd playground && GOOS=js GOARCH=wasm golangci-lint run)
+	ast-grep test --skip-snapshot-tests
+	ast-grep scan
+
+check: lint test ## Run every CI check that does not need the network
+	go mod tidy -diff
+	(cd playground && go mod tidy -diff)
+	test -z "$$(gofmt -s -l .)"
+	go vet ./...
+	(cd playground && GOOS=js GOARCH=wasm go vet ./...)
+	go fix -diff ./...
+	(cd playground && GOOS=js GOARCH=wasm go fix -diff ./...)
 
 fmt: ## Format code
 	gofmt -s -w .

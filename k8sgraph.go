@@ -1,34 +1,53 @@
 package composegraph
 
-import "sort"
+import (
+	"cmp"
+	"slices"
+)
 
-// workloadKinds are the resource kinds treated as Pod-template-bearing
-// workloads (selector matching, probes, ConfigMap/Secret refs all read
-// from the same spec.template shape).
-var workloadKinds = map[string]bool{
-	"Deployment":  true,
-	"StatefulSet": true,
-	"DaemonSet":   true,
+// Resource kinds with their own graph handling.
+const (
+	kindConfigMap = "ConfigMap"
+	kindSecret    = "Secret"
+	kindService   = "Service"
+	kindIngress   = "Ingress"
+)
+
+// isWorkload reports whether kind is a Pod-template-bearing workload
+// (selector matching, probes, ConfigMap/Secret refs all read from the same
+// spec.template shape).
+func isWorkload(kind string) bool {
+	switch kind {
+	case "Deployment", "StatefulSet", "DaemonSet":
+		return true
+	default:
+		return false
+	}
 }
 
-// graphableKinds are the resource kinds that become nodes. RBAC,
-// Namespace, and similar scaffolding kinds are parsed (for ownerReference
-// resolution) but never drawn. ReplicaSet/Pod/Job aren't workloadKinds —
-// they don't get selector/probe/ConfigMap-ref edges — but they're the
-// kinds that actually carry ownerReferences in a `kubectl get all -o yaml`
-// dump, so they're graphable to make the ownership chain
-// (Deployment → ReplicaSet → Pod) visible.
-var graphableKinds = map[string]bool{
-	"Deployment":  true,
-	"StatefulSet": true,
-	"DaemonSet":   true,
-	"ReplicaSet":  true,
-	"Pod":         true,
-	"Job":         true,
-	"Service":     true,
-	"Ingress":     true,
-	"ConfigMap":   true,
-	"Secret":      true,
+// isGraphable reports whether kind becomes a node. RBAC, Namespace, and
+// similar scaffolding kinds are parsed (for ownerReference resolution) but
+// never drawn. ReplicaSet/Pod/Job aren't workloads — they don't get
+// selector/probe/ConfigMap-ref edges — but they're the kinds that actually
+// carry ownerReferences in a `kubectl get all -o yaml` dump, so they're
+// graphable to make the ownership chain (Deployment → ReplicaSet → Pod)
+// visible.
+func isGraphable(kind string) bool {
+	switch kind {
+	case "ReplicaSet", "Pod", "Job", kindService, kindIngress, kindConfigMap, kindSecret:
+		return true
+	default:
+		return isWorkload(kind)
+	}
+}
+
+// k8sGraph accumulates the graph while buildK8sGraph adds each kind of edge.
+type k8sGraph struct {
+	g         *Graph
+	nodes     []k8sResource          // graphable resources, sorted
+	byKey     map[string]k8sResource // every resource, by resourceKey
+	services  []k8sResource
+	workloads []k8sResource
 }
 
 // buildK8sGraph converts decoded Kubernetes resources into a [Graph]:
@@ -38,102 +57,113 @@ var graphableKinds = map[string]bool{
 // env/volume references. Resources sharing a namespace are grouped into a
 // subgraph if any resource declares one explicitly.
 func buildK8sGraph(resources []k8sResource) *Graph {
-	sort.Slice(resources, func(i, j int) bool {
-		a, b := resources[i], resources[j]
-		if a.Namespace != b.Namespace {
-			return a.Namespace < b.Namespace
-		}
-		if a.Kind != b.Kind {
-			return a.Kind < b.Kind
-		}
-		return a.Name < b.Name
+	slices.SortFunc(resources, func(a, b k8sResource) int {
+		return cmp.Or(
+			cmp.Compare(a.Namespace, b.Namespace),
+			cmp.Compare(a.Kind, b.Kind),
+			cmp.Compare(a.Name, b.Name),
+		)
 	})
 
-	anyExplicitNamespace := false
-	var nodeResources []k8sResource
-	byKey := map[string]k8sResource{}
+	k := &k8sGraph{g: &Graph{}, byKey: map[string]k8sResource{}}
+	grouped := false
 	for _, r := range resources {
-		if r.Namespace != "" {
-			anyExplicitNamespace = true
-		}
-		byKey[resourceKey(r)] = r
-		if graphableKinds[r.Kind] {
-			nodeResources = append(nodeResources, r)
+		grouped = grouped || r.Namespace != ""
+		k.byKey[resourceKey(r)] = r
+		if isGraphable(r.Kind) {
+			k.nodes = append(k.nodes, r)
 		}
 	}
+	k.services = filterKind(k.nodes, kindService)
+	k.workloads = filterWorkloads(k.nodes)
 
-	g := &Graph{}
-	for _, r := range nodeResources {
+	for _, r := range k.nodes {
 		node := Node{Key: resourceKey(r), Name: r.Name, Shape: shapeFor(r)}
-		if anyExplicitNamespace {
+		if grouped {
 			node.Group = namespaceOrDefault(r.Namespace)
 		}
-		g.Nodes = append(g.Nodes, node)
+		k.g.Nodes = append(k.g.Nodes, node)
 	}
+	k.addOwnerEdges()
+	k.addServiceEdges()
+	k.addIngressEdges()
+	k.addConfigEdges()
+	return k.g
+}
 
-	for _, r := range nodeResources {
+func (k *k8sGraph) edge(from, to k8sResource, label string) {
+	k.g.Edges = append(k.g.Edges, Edge{From: resourceKey(from), To: resourceKey(to), Label: label})
+}
+
+// addOwnerEdges draws owner → owned for each ownerReference whose owner is
+// also drawn.
+func (k *k8sGraph) addOwnerEdges() {
+	for _, r := range k.nodes {
 		for _, ref := range r.OwnerRefs {
 			ownerKey := namespaceOrDefault(r.Namespace) + "/" + ref.Kind + "/" + ref.Name
-			if owner, ok := byKey[ownerKey]; ok && graphableKinds[owner.Kind] {
-				g.Edges = append(g.Edges, Edge{From: ownerKey, To: resourceKey(r)})
+			if owner, ok := k.byKey[ownerKey]; ok && isGraphable(owner.Kind) {
+				k.edge(owner, r, "")
 			}
 		}
 	}
+}
 
-	services := filterKind(nodeResources, "Service")
-	workloads := filterWorkloads(nodeResources)
-	for _, svc := range services {
+// addServiceEdges draws Service → workload where the selector matches the
+// workload's pod template labels.
+func (k *k8sGraph) addServiceEdges() {
+	for _, svc := range k.services {
 		selector := getStringMapPath(svc.Raw, "spec", "selector")
 		if len(selector) == 0 {
 			continue
 		}
-		for _, w := range workloads {
-			if w.Namespace != svc.Namespace {
-				continue
-			}
+		for _, w := range k.workloads {
 			labels := getStringMapPath(w.Raw, "spec", "template", "metadata", "labels")
-			if labelsMatch(selector, labels) {
-				g.Edges = append(g.Edges, Edge{From: resourceKey(svc), To: resourceKey(w)})
+			if w.Namespace == svc.Namespace && labelsMatch(selector, labels) {
+				k.edge(svc, w, "")
 			}
 		}
 	}
+}
 
-	for _, ing := range filterKind(nodeResources, "Ingress") {
+// addIngressEdges draws Ingress → Service for each backend, labelled with
+// the path.
+func (k *k8sGraph) addIngressEdges() {
+	for _, ing := range filterKind(k.nodes, kindIngress) {
 		for _, backend := range ingressBackends(ing.Raw) {
-			for _, svc := range services {
+			for _, svc := range k.services {
 				if svc.Namespace == ing.Namespace && svc.Name == backend.serviceName {
-					g.Edges = append(g.Edges, Edge{From: resourceKey(ing), To: resourceKey(svc), Label: backend.path})
+					k.edge(ing, svc, backend.path)
 				}
 			}
 		}
 	}
+}
 
-	configsAndSecrets := append(filterKind(nodeResources, "ConfigMap"), filterKind(nodeResources, "Secret")...)
-	for _, w := range workloads {
-		refs := configMapAndSecretRefs(w.Raw)
-		for _, ref := range refs {
-			for _, cs := range configsAndSecrets {
+// addConfigEdges draws workload → ConfigMap/Secret for each reference.
+func (k *k8sGraph) addConfigEdges() {
+	configs := slices.Concat(filterKind(k.nodes, kindConfigMap), filterKind(k.nodes, kindSecret))
+	for _, w := range k.workloads {
+		for _, ref := range configMapAndSecretRefs(w.Raw) {
+			for _, cs := range configs {
 				if cs.Namespace == w.Namespace && cs.Kind == ref.kind && cs.Name == ref.name {
-					g.Edges = append(g.Edges, Edge{From: resourceKey(w), To: resourceKey(cs), Label: "env"})
+					k.edge(w, cs, "env")
 				}
 			}
 		}
 	}
-
-	return g
 }
 
 func shapeFor(r k8sResource) string {
 	switch r.Kind {
-	case "Service":
-		return "rounded"
-	case "Ingress":
-		return "hexagon"
-	case "ConfigMap", "Secret":
-		return "cylinder"
+	case kindService:
+		return shapeRounded
+	case kindIngress:
+		return shapeHexagon
+	case kindConfigMap, kindSecret:
+		return shapeCylinder
 	default:
-		if workloadKinds[r.Kind] && hasProbe(r.Raw) {
-			return "stadium"
+		if isWorkload(r.Kind) && hasProbe(r.Raw) {
+			return shapeStadium
 		}
 		return ""
 	}
@@ -152,7 +182,7 @@ func filterKind(resources []k8sResource, kind string) []k8sResource {
 func filterWorkloads(resources []k8sResource) []k8sResource {
 	var out []k8sResource
 	for _, r := range resources {
-		if workloadKinds[r.Kind] {
+		if isWorkload(r.Kind) {
 			out = append(out, r)
 		}
 	}
@@ -172,8 +202,7 @@ func labelsMatch(selector, labels map[string]string) bool {
 }
 
 func hasProbe(spec map[string]any) bool {
-	containers, _ := getSlicePath(spec, "spec", "template", "spec", "containers")
-	for _, c := range asMaps(containers) {
+	for _, c := range asMaps(getSlicePath(spec, "spec", "template", "spec", "containers")) {
 		if _, ok := c["readinessProbe"]; ok {
 			return true
 		}
@@ -192,11 +221,9 @@ type ingressBackend struct {
 // both the current networking.k8s.io/v1 shape (backend.service.name) and
 // the legacy extensions/v1beta1 shape (backend.serviceName).
 func ingressBackends(ing map[string]any) []ingressBackend {
-	rules, _ := getSlicePath(ing, "spec", "rules")
 	var out []ingressBackend
-	for _, rule := range asMaps(rules) {
-		paths, _ := getSlicePath(rule, "http", "paths")
-		for _, p := range asMaps(paths) {
+	for _, rule := range asMaps(getSlicePath(ing, "spec", "rules")) {
+		for _, p := range asMaps(getSlicePath(rule, "http", "paths")) {
 			path, _ := p["path"].(string)
 			if name, ok := getStringPath(p, "backend", "service", "name"); ok {
 				out = append(out, ingressBackend{serviceName: name, path: path})
@@ -214,36 +241,39 @@ type configRef struct {
 	kind, name string
 }
 
+// refPath is where one kind of ConfigMap/Secret reference lives inside an
+// envFrom entry, env entry or volume.
+type refPath struct {
+	kind string
+	path []string
+}
+
+// nameKey is the field that holds a referenced ConfigMap or Secret name.
+const nameKey = "name"
+
 // configMapAndSecretRefs reads every ConfigMap/Secret a workload's pod
 // template references: envFrom, env[].valueFrom, and volumes.
 func configMapAndSecretRefs(workload map[string]any) []configRef {
+	envFrom := []refPath{{kindConfigMap, []string{"configMapRef", nameKey}}, {kindSecret, []string{"secretRef", nameKey}}}
+	env := []refPath{{kindConfigMap, []string{"valueFrom", "configMapKeyRef", nameKey}}, {kindSecret, []string{"valueFrom", "secretKeyRef", nameKey}}}
+	volume := []refPath{{kindConfigMap, []string{"configMap", nameKey}}, {kindSecret, []string{"secret", "secretName"}}}
+
 	var refs []configRef
-	containers, _ := getSlicePath(workload, "spec", "template", "spec", "containers")
-	for _, c := range asMaps(containers) {
-		for _, ef := range asMaps(toSlice(c["envFrom"])) {
-			if name, ok := getStringPath(ef, "configMapRef", "name"); ok {
-				refs = append(refs, configRef{kind: "ConfigMap", name: name})
-			}
-			if name, ok := getStringPath(ef, "secretRef", "name"); ok {
-				refs = append(refs, configRef{kind: "Secret", name: name})
-			}
-		}
-		for _, e := range asMaps(toSlice(c["env"])) {
-			if name, ok := getStringPath(e, "valueFrom", "configMapKeyRef", "name"); ok {
-				refs = append(refs, configRef{kind: "ConfigMap", name: name})
-			}
-			if name, ok := getStringPath(e, "valueFrom", "secretKeyRef", "name"); ok {
-				refs = append(refs, configRef{kind: "Secret", name: name})
-			}
-		}
+	for _, c := range asMaps(getSlicePath(workload, "spec", "template", "spec", "containers")) {
+		refs = appendRefs(refs, asMaps(toSlice(c["envFrom"])), envFrom)
+		refs = appendRefs(refs, asMaps(toSlice(c["env"])), env)
 	}
-	volumes, _ := getSlicePath(workload, "spec", "template", "spec", "volumes")
-	for _, v := range asMaps(volumes) {
-		if name, ok := getStringPath(v, "configMap", "name"); ok {
-			refs = append(refs, configRef{kind: "ConfigMap", name: name})
-		}
-		if name, ok := getStringPath(v, "secret", "secretName"); ok {
-			refs = append(refs, configRef{kind: "Secret", name: name})
+	return appendRefs(refs, asMaps(getSlicePath(workload, "spec", "template", "spec", "volumes")), volume)
+}
+
+// appendRefs appends, for each item, every reference that paths find in it,
+// in the order of paths.
+func appendRefs(refs []configRef, items []map[string]any, paths []refPath) []configRef {
+	for _, item := range items {
+		for _, rp := range paths {
+			if name, ok := getStringPath(item, rp.path...); ok {
+				refs = append(refs, configRef{kind: rp.kind, name: name})
+			}
 		}
 	}
 	return refs

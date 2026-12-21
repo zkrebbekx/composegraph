@@ -1,13 +1,14 @@
 package composegraph_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"github.com/zkrebbekx/composegraph"
-
 	. "github.com/smartystreets/goconvey/convey"
+
+	"github.com/zkrebbekx/composegraph"
 )
 
 func TestFormatDetection(t *testing.T) {
@@ -39,7 +40,7 @@ spec:
 
 			Convey("Then it reports the format as unrecognized", func() {
 				So(err, ShouldNotBeNil)
-				So(err.Error(), ShouldContainSubstring, "unrecognized input")
+				So(errors.Is(err, composegraph.ErrUnrecognizedInput), ShouldBeTrue)
 			})
 		})
 	})

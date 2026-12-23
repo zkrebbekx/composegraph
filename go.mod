@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/smartystreets/goconvey v1.8.1
-	github.com/zkrebbekx/go-mermaid v0.2.2
+	github.com/zkrebbekx/go-mermaid v0.4.2
 	gopkg.in/yaml.v3 v3.0.1
 )
 

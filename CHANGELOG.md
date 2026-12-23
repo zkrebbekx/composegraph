@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.3](https://github.com/zkrebbekx/composegraph/compare/v0.2.2...v0.2.3) (2026-12-23)
+
+
+### Bug Fixes
+
+* **deps:** update go-mermaid to v0.4.3 ([#27](https://github.com/zkrebbekx/composegraph/issues/27)) ([9dea79e](https://github.com/zkrebbekx/composegraph/commit/9dea79e1e54c3c4b4d5abe70d1be2d83ff9796db))
+
 ## [0.2.2](https://github.com/zkrebbekx/composegraph/compare/v0.2.1...v0.2.2) (2026-12-23)
 
 
